@@ -1,0 +1,89 @@
+import express from "express";
+import { logger } from "./config/logger";
+import { ExcedeRestAdapter } from "./adapters/rest.adapter";
+import { ExcedeOdbcAdapter } from "./adapters/odbc.adapter";
+import { SyncScheduler } from "./services/sync.scheduler";
+import { internalKeyAuth } from "./middleware/internalKeyAuth";
+
+const app = express();
+const PORT = process.env.PORT ?? 5000;
+
+app.use(express.json());
+app.use(internalKeyAuth);   // All routes require internal API key
+
+// ── Adapter selection (swap without changing callers) ─────────────────────────
+const adapter = process.env.EXCEDE_ADAPTER === "odbc"
+  ? new ExcedeOdbcAdapter()
+  : new ExcedeRestAdapter();
+
+// ── Health ────────────────────────────────────────────────────────────────────
+app.get("/health", (_req, res) => res.json({ status: "ok" }));
+
+// ── Customer endpoints ────────────────────────────────────────────────────────
+app.get("/customers/:customerId/verify", async (req, res) => {
+  try {
+    const customer = await adapter.getCustomer(req.params.customerId);
+    if (!customer) return res.status(404).json({ error: "Customer not found" });
+    res.json({ tier: customer.pricingTier, name: customer.name });
+  } catch (err) {
+    logger.error(err, "getCustomer failed");
+    res.status(502).json({ error: "Upstream error" });
+  }
+});
+
+// ── Pricing endpoint ──────────────────────────────────────────────────────────
+app.get("/pricing", async (req, res) => {
+  try {
+    const { customerId, parts } = req.query as Record<string, string>;
+    if (!customerId || !parts) return res.status(400).json({ error: "customerId and parts required" });
+
+    const partNumbers = parts.split(",").map((p) => p.trim());
+    const pricing = await adapter.getCustomerPricing(customerId, partNumbers);
+    res.json(pricing);  // { "PARTNUM": 51.20, ... }
+  } catch (err) {
+    logger.error(err, "getCustomerPricing failed");
+    res.status(502).json({ error: "Upstream error" });
+  }
+});
+
+// ── Inventory endpoint ────────────────────────────────────────────────────────
+app.get("/inventory", async (req, res) => {
+  try {
+    const { parts } = req.query as Record<string, string>;
+    const partNumbers = parts?.split(",") ?? [];
+    const inventory = await adapter.getInventory(partNumbers);
+    res.json(inventory);
+  } catch (err) {
+    logger.error(err, "getInventory failed");
+    res.status(502).json({ error: "Upstream error" });
+  }
+});
+
+// ── Order creation ────────────────────────────────────────────────────────────
+app.post("/orders", async (req, res) => {
+  try {
+    const excedeOrderId = await adapter.createOrder(req.body);
+    res.status(201).json({ excedeOrderId });
+  } catch (err) {
+    logger.error(err, "createOrder failed");
+    res.status(502).json({ error: "Failed to create order in Excede" });
+  }
+});
+
+// ── Sync status ───────────────────────────────────────────────────────────────
+app.get("/sync/status", async (_req, res) => {
+  res.json(SyncScheduler.getStatus());
+});
+
+app.post("/sync/trigger", async (_req, res) => {
+  SyncScheduler.triggerManual();
+  res.json({ message: "Sync triggered" });
+});
+
+// ── Start + scheduler ─────────────────────────────────────────────────────────
+app.listen(PORT, () => {
+  logger.info({ port: PORT }, "Excede middleware started");
+  SyncScheduler.start(adapter);
+});
+
+export default app;

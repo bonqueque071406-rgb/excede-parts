@@ -1,0 +1,35 @@
+import type { Metadata } from "next";
+import { Inter, JetBrains_Mono } from "next/font/google";
+import { Toaster } from "react-hot-toast";
+import { Providers } from "../components/layout/Providers";
+import { Navbar } from "../components/layout/Navbar";
+import "../globals.css";
+
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
+const mono  = JetBrains_Mono({ subsets: ["latin"], variable: "--font-mono" });
+
+export const metadata: Metadata = {
+  title: { default: "ExcedeParts", template: "%s | ExcedeParts" },
+  description: "Industrial parts ordering — powered by Excede DMS",
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en" className={`${inter.variable} ${mono.variable}`}>
+      <body className="min-h-screen bg-steel-50 font-sans antialiased">
+        <Providers>
+          <Navbar />
+          <main className="flex-1">{children}</main>
+          <Toaster
+            position="top-right"
+            toastOptions={{
+              className: "!font-sans !text-sm",
+              success: { duration: 3000 },
+              error: { duration: 5000 },
+            }}
+          />
+        </Providers>
+      </body>
+    </html>
+  );
+}

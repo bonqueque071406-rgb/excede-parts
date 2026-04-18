@@ -1,0 +1,139 @@
+/**
+ * SyncScheduler
+ * Periodically pulls parts/inventory from Excede and upserts into PostgreSQL.
+ * This keeps the website snappy (reads hit Postgres) while Excede stays the source of truth.
+ *
+ * Schedule: configurable via SYNC_INTERVAL_MINUTES (default 30)
+ */
+
+import { Pool } from "pg";
+import { IExcedeAdapter } from "../adapters/rest.adapter";
+import { logger } from "../config/logger";
+
+const pg = new Pool({ connectionString: process.env.DATABASE_URL });
+
+let intervalId: ReturnType<typeof setInterval> | null = null;
+let lastSync: Date | null = null;
+let lastStatus: "idle" | "running" | "success" | "error" = "idle";
+let lastError: string | null = null;
+let lastPartCount = 0;
+
+export const SyncScheduler = {
+  start(adapter: IExcedeAdapter) {
+    const intervalMs = (Number(process.env.SYNC_INTERVAL_MINUTES ?? 30)) * 60_000;
+    logger.info({ intervalMs }, "Sync scheduler starting");
+    // Run immediately on boot, then on interval
+    runSync(adapter);
+    intervalId = setInterval(() => runSync(adapter), intervalMs);
+  },
+
+  stop() {
+    if (intervalId) { clearInterval(intervalId); intervalId = null; }
+  },
+
+  triggerManual() {
+    logger.info("Manual sync triggered");
+    // The adapter reference is captured in closure above; trigger through event
+    process.emit("triggerSync" as any);
+  },
+
+  getStatus() {
+    return { lastSync, lastStatus, lastError, lastPartCount };
+  },
+};
+
+async function runSync(adapter: IExcedeAdapter) {
+  if (lastStatus === "running") { logger.warn("Sync already running, skipping"); return; }
+
+  lastStatus = "running";
+  const since = lastSync ?? undefined;
+  logger.info({ since }, "Starting Excede sync");
+
+  try {
+    const parts = await adapter.syncParts(since);
+    lastPartCount = parts.length;
+
+    if (parts.length === 0) {
+      logger.info("No new parts to sync");
+      lastSync = new Date();
+      lastStatus = "success";
+      return;
+    }
+
+    // Batch upsert in chunks of 500
+    const CHUNK = 500;
+    for (let i = 0; i < parts.length; i += CHUNK) {
+      const chunk = parts.slice(i, i + CHUNK);
+      await upsertParts(chunk);
+    }
+
+    // Sync inventory for synced parts
+    const partNumbers = parts.map((p) => p.partNumber);
+    const inventory = await adapter.getInventory(partNumbers);
+    await updateInventory(inventory);
+
+    lastSync = new Date();
+    lastStatus = "success";
+    lastError = null;
+    logger.info({ count: parts.length }, "Sync complete");
+  } catch (err) {
+    lastStatus = "error";
+    lastError = String(err);
+    logger.error({ err }, "Sync failed");
+  }
+}
+
+async function upsertParts(parts: any[]) {
+  const client = await pg.connect();
+  try {
+    await client.query("BEGIN");
+    for (const p of parts) {
+      await client.query(
+        `INSERT INTO parts (part_number, manufacturer, description, list_price, unit_of_measure, excede_part_id, last_synced_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW())
+         ON CONFLICT (part_number) DO UPDATE SET
+           manufacturer    = EXCLUDED.manufacturer,
+           description     = EXCLUDED.description,
+           list_price      = EXCLUDED.list_price,
+           unit_of_measure = EXCLUDED.unit_of_measure,
+           excede_part_id  = EXCLUDED.excede_part_id,
+           last_synced_at  = NOW()`,
+        [p.partNumber, p.manufacturer, p.description, p.listPrice, p.unitOfMeasure, p.excedePartId]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function updateInventory(inventory: Record<string, number>) {
+  const client = await pg.connect();
+  try {
+    // Get default warehouse id
+    const { rows } = await client.query("SELECT id FROM warehouses WHERE is_active = TRUE LIMIT 1");
+    const warehouseId = rows[0]?.id;
+    if (!warehouseId) return;
+
+    await client.query("BEGIN");
+    for (const [partNumber, qty] of Object.entries(inventory)) {
+      await client.query(
+        `INSERT INTO inventory (part_id, warehouse_id, quantity_on_hand, last_synced_at)
+         SELECT p.id, $2, $3, NOW() FROM parts p WHERE p.part_number = $1
+         ON CONFLICT (part_id, warehouse_id) DO UPDATE SET
+           quantity_on_hand = EXCLUDED.quantity_on_hand,
+           last_synced_at   = NOW()`,
+        [partNumber, warehouseId, qty]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
+  }
+}

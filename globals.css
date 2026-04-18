@@ -1,0 +1,176 @@
+"use client";
+
+import { useEffect, useState, useCallback } from "react";
+import { useSearchParams, useRouter } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
+import { Search, ChevronLeft, ChevronRight, AlertCircle } from "lucide-react";
+import { partsApi } from "../../lib/api";
+import { PartRow } from "../../components/parts/PartRow";
+import { PartSearchFilters } from "../../components/parts/PartSearchFilters";
+import { Skeleton } from "../../components/ui/Skeleton";
+import { clsx } from "clsx";
+
+export default function PartsPage() {
+  const searchParams = useSearchParams();
+  const router = useRouter();
+
+  const q            = searchParams.get("q") ?? "";
+  const manufacturer = searchParams.get("manufacturer") ?? "";
+  const page         = parseInt(searchParams.get("page") ?? "1");
+
+  const [localQ, setLocalQ] = useState(q);
+
+  // Sync local input when URL changes (e.g. navbar search)
+  useEffect(() => { setLocalQ(q); }, [q]);
+
+  function pushSearch(params: Record<string, string>) {
+    const sp = new URLSearchParams({ q, manufacturer, ...params, page: "1" });
+    router.push(`/parts?${sp.toString()}`);
+  }
+
+  const { data, isLoading, isError, error } = useQuery({
+    queryKey: ["parts-search", q, manufacturer, page],
+    queryFn:  () => partsApi.search({ q, manufacturer, page, limit: 20 }),
+    enabled:  true,
+    staleTime: 5 * 60 * 1000,
+    placeholderData: (prev) => prev,
+  });
+
+  const handleSearchSubmit = useCallback(() => {
+    pushSearch({ q: localQ });
+  }, [localQ]);
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 py-6">
+
+      {/* Page search bar (supplements navbar) */}
+      <div className="flex gap-3 mb-6">
+        <div className="relative flex-1 max-w-xl">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-steel-400" />
+          <input
+            value={localQ}
+            onChange={(e) => setLocalQ(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && handleSearchSubmit()}
+            placeholder="Part number, description, or manufacturer…"
+            className="w-full pl-9 pr-4 py-2 text-sm rounded border border-steel-200 focus:outline-none focus:ring-2 focus:ring-brand-500 bg-white"
+          />
+        </div>
+        <button
+          onClick={handleSearchSubmit}
+          className="px-5 py-2 bg-brand-600 text-white text-sm font-medium rounded hover:bg-brand-700 transition-colors"
+        >
+          Search
+        </button>
+      </div>
+
+      <div className="flex gap-6">
+        {/* Filters sidebar */}
+        <aside className="w-52 shrink-0 hidden md:block">
+          <PartSearchFilters
+            manufacturer={manufacturer}
+            onManufacturerChange={(m) => pushSearch({ manufacturer: m })}
+          />
+        </aside>
+
+        {/* Results */}
+        <div className="flex-1 min-w-0">
+          {/* Header row */}
+          <div className="flex items-center justify-between mb-3">
+            <p className="text-sm text-steel-500">
+              {data?.pagination?.total != null && (
+                <>
+                  <span className="font-medium text-steel-900">{data.pagination.total.toLocaleString()}</span> results
+                  {q && <> for <span className="italic">"{q}"</span></>}
+                </>
+              )}
+            </p>
+          </div>
+
+          {/* Column headers */}
+          <div className={clsx(
+            "hidden md:grid gap-3 px-4 py-2 mb-1 rounded",
+            "bg-steel-100 text-xs font-semibold text-steel-500 uppercase tracking-wide",
+            "grid-cols-[2fr_3fr_1fr_1fr_1fr_1fr]"
+          )}>
+            <span>Part number</span>
+            <span>Description</span>
+            <span className="text-right">List price</span>
+            <span className="text-right">Your price</span>
+            <span className="text-center">Stock</span>
+            <span className="text-center">Action</span>
+          </div>
+
+          {/* Loading skeletons */}
+          {isLoading && (
+            <div className="space-y-2">
+              {Array.from({ length: 8 }).map((_, i) => (
+                <Skeleton key={i} className="h-14 w-full rounded" />
+              ))}
+            </div>
+          )}
+
+          {/* Error state */}
+          {isError && (
+            <div className="flex items-center gap-3 p-4 rounded bg-red-50 border border-red-100 text-sm text-danger">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{(error as any)?.message ?? "Failed to load parts"}</span>
+            </div>
+          )}
+
+          {/* Empty state */}
+          {!isLoading && !isError && data?.data?.length === 0 && (
+            <div className="text-center py-16 text-steel-400">
+              <Search className="w-10 h-10 mx-auto mb-3 opacity-40" />
+              <p className="font-medium text-steel-600">No parts found</p>
+              <p className="text-sm mt-1">Try a different part number or description</p>
+            </div>
+          )}
+
+          {/* Results list */}
+          {!isLoading && data?.data?.length > 0 && (
+            <div className="space-y-1.5">
+              {data.data.map((part: any) => (
+                <PartRow key={part.id} part={part} />
+              ))}
+            </div>
+          )}
+
+          {/* Pagination */}
+          {data?.pagination && data.pagination.totalPages > 1 && (
+            <Pagination
+              page={page}
+              totalPages={data.pagination.totalPages}
+              onPageChange={(p) => pushSearch({ page: String(p) })}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Pagination({
+  page, totalPages, onPageChange,
+}: { page: number; totalPages: number; onPageChange: (p: number) => void }) {
+  return (
+    <div className="flex items-center justify-center gap-2 mt-8">
+      <button
+        onClick={() => onPageChange(page - 1)}
+        disabled={page <= 1}
+        className="p-1.5 rounded border border-steel-200 disabled:opacity-40 hover:bg-steel-50 transition-colors"
+      >
+        <ChevronLeft className="w-4 h-4" />
+      </button>
+      <span className="text-sm text-steel-600">
+        Page <span className="font-medium">{page}</span> of {totalPages}
+      </span>
+      <button
+        onClick={() => onPageChange(page + 1)}
+        disabled={page >= totalPages}
+        className="p-1.5 rounded border border-steel-200 disabled:opacity-40 hover:bg-steel-50 transition-colors"
+      >
+        <ChevronRight className="w-4 h-4" />
+      </button>
+    </div>
+  );
+}

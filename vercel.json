@@ -1,0 +1,199 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { Trash2, ShoppingBag, ArrowRight, Truck, Store } from "lucide-react";
+import { useCartStore } from "../../store/cart.store";
+import { useAuthStore } from "../../store/auth.store";
+import { ordersApi } from "../../lib/api";
+import toast from "react-hot-toast";
+import Link from "next/link";
+import { clsx } from "clsx";
+
+export default function CartPage() {
+  const router = useRouter();
+  const { items, updateQty, removeItem, subtotal, clear } = useCartStore();
+  const { isAuthenticated, user } = useAuthStore();
+  const [fulfillment, setFulfillment] = useState<"pickup" | "delivery">("pickup");
+  const [notes, setNotes] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  async function handleSubmit() {
+    if (!isAuthenticated) {
+      router.push("/auth/login?redirect=/cart");
+      return;
+    }
+    if (!items.length) return;
+
+    setSubmitting(true);
+    try {
+      const order = await ordersApi.submit({
+        fulfillmentType: fulfillment,
+        notes: notes || undefined,
+        items: items.map((i) => ({
+          partNumber: i.partNumber,
+          quantity:   i.quantity,
+          unitPrice:  i.unitPrice,
+        })),
+      });
+      clear();
+      router.push(`/orders/${order.id}?submitted=true`);
+      toast.success(`Order ${order.orderNumber} submitted!`);
+    } catch (err: any) {
+      toast.error(err.message ?? "Failed to submit order");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (!items.length) {
+    return (
+      <div className="max-w-2xl mx-auto px-4 py-20 text-center">
+        <ShoppingBag className="w-14 h-14 mx-auto mb-4 text-steel-200" />
+        <h2 className="text-xl font-semibold text-steel-800 mb-2">Your cart is empty</h2>
+        <p className="text-steel-500 mb-6 text-sm">Search for parts to get started.</p>
+        <Link
+          href="/parts"
+          className="inline-flex items-center gap-2 px-5 py-2.5 bg-brand-600 text-white text-sm font-medium rounded-lg hover:bg-brand-700 transition-colors"
+        >
+          Browse parts <ArrowRight className="w-4 h-4" />
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-5xl mx-auto px-4 py-8">
+      <h1 className="text-xl font-semibold text-steel-900 mb-6">Shopping cart</h1>
+
+      <div className="flex flex-col lg:flex-row gap-6">
+        {/* Items table */}
+        <div className="flex-1">
+          {/* Header */}
+          <div className="hidden md:grid grid-cols-[3fr_1fr_1fr_1fr_auto] gap-4 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-steel-500 bg-steel-100 rounded mb-2">
+            <span>Part</span>
+            <span className="text-right">Unit price</span>
+            <span className="text-center">Qty</span>
+            <span className="text-right">Total</span>
+            <span />
+          </div>
+
+          <div className="space-y-2">
+            {items.map((item) => (
+              <div
+                key={item.partNumber}
+                className="grid md:grid-cols-[3fr_1fr_1fr_1fr_auto] gap-4 items-center px-4 py-3 bg-white rounded border border-steel-100"
+              >
+                <div>
+                  <p className="font-mono text-sm font-semibold text-steel-900">{item.partNumber}</p>
+                  <p className="text-xs text-steel-500 mt-0.5 line-clamp-1">{item.description}</p>
+                  {item.listPrice > item.unitPrice && (
+                    <p className="text-xs text-success mt-0.5">
+                      Save ${((item.listPrice - item.unitPrice) * item.quantity).toFixed(2)}
+                    </p>
+                  )}
+                </div>
+                <div className="text-right text-sm text-steel-700">
+                  ${item.unitPrice.toFixed(2)}
+                </div>
+                <div className="flex justify-center">
+                  <input
+                    type="number"
+                    min={1}
+                    value={item.quantity}
+                    onChange={(e) => updateQty(item.partNumber, parseInt(e.target.value) || 1)}
+                    className="w-16 text-center text-sm border border-steel-200 rounded py-1 focus:outline-none focus:ring-1 focus:ring-brand-400"
+                  />
+                </div>
+                <div className="text-right text-sm font-semibold text-steel-900">
+                  ${(item.unitPrice * item.quantity).toFixed(2)}
+                </div>
+                <button
+                  onClick={() => removeItem(item.partNumber)}
+                  className="p-1.5 rounded text-steel-300 hover:text-danger hover:bg-red-50 transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Order summary */}
+        <div className="lg:w-80 shrink-0">
+          <div className="bg-white rounded-lg border border-steel-100 p-5 sticky top-20">
+            <h2 className="font-semibold text-steel-900 mb-4">Order summary</h2>
+
+            {/* Fulfillment type */}
+            <div className="mb-4">
+              <p className="text-xs font-medium text-steel-500 mb-2 uppercase tracking-wide">Fulfillment</p>
+              <div className="grid grid-cols-2 gap-2">
+                {(["pickup", "delivery"] as const).map((type) => (
+                  <button
+                    key={type}
+                    onClick={() => setFulfillment(type)}
+                    className={clsx(
+                      "flex items-center justify-center gap-2 py-2 px-3 rounded border text-sm font-medium transition-all",
+                      fulfillment === type
+                        ? "border-brand-500 bg-brand-50 text-brand-700"
+                        : "border-steel-200 text-steel-600 hover:border-steel-300"
+                    )}
+                  >
+                    {type === "pickup" ? <Store className="w-3.5 h-3.5" /> : <Truck className="w-3.5 h-3.5" />}
+                    {type.charAt(0).toUpperCase() + type.slice(1)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Notes */}
+            <div className="mb-4">
+              <label className="text-xs font-medium text-steel-500 uppercase tracking-wide block mb-1.5">
+                Order notes (optional)
+              </label>
+              <textarea
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                rows={2}
+                placeholder="Special instructions…"
+                className="w-full text-sm border border-steel-200 rounded p-2 resize-none focus:outline-none focus:ring-1 focus:ring-brand-400"
+              />
+            </div>
+
+            {/* Totals */}
+            <div className="border-t border-steel-100 pt-3 space-y-1.5 mb-4">
+              <div className="flex justify-between text-sm text-steel-600">
+                <span>Subtotal ({items.reduce((s, i) => s + i.quantity, 0)} items)</span>
+                <span>${subtotal().toFixed(2)}</span>
+              </div>
+              <div className="flex justify-between text-sm text-steel-400">
+                <span>Tax</span>
+                <span>Calculated at checkout</span>
+              </div>
+              <div className="flex justify-between font-semibold text-steel-900 pt-1 border-t border-steel-100">
+                <span>Est. total</span>
+                <span>${subtotal().toFixed(2)}</span>
+              </div>
+            </div>
+
+            <button
+              onClick={handleSubmit}
+              disabled={submitting}
+              className="w-full py-2.5 bg-brand-600 text-white text-sm font-semibold rounded-lg hover:bg-brand-700 disabled:opacity-60 transition-colors flex items-center justify-center gap-2"
+            >
+              {submitting ? "Submitting…" : (
+                <>Submit order <ArrowRight className="w-4 h-4" /></>
+              )}
+            </button>
+
+            {!isAuthenticated && (
+              <p className="text-xs text-steel-400 text-center mt-2">
+                You'll be asked to sign in before submitting.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
